@@ -1,10 +1,12 @@
 """Narrow APP-to-WEB account preparation. Never grants dossier or contractual approval."""
 import hmac
+import asyncio
 import os
 import secrets
 import uuid
 from datetime import timedelta
 
+import bcrypt
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 from pymongo.errors import DuplicateKeyError
@@ -18,6 +20,7 @@ class CourseSubscriber(BaseModel):
     code: str = Field(pattern=r'^SUS-\d{3,8}$')
     name: str = Field(min_length=2, max_length=180)
     email: EmailStr
+    provisional_web_password: str | None = Field(default=None, min_length=16, max_length=64, pattern=r'^[A-Za-z0-9_-]+$')
 
 
 def register_course_onboarding_routes(router, db):
@@ -37,9 +40,12 @@ def register_course_onboarding_routes(router, db):
             user = {'subject_id': subject, 'username': payload.code.lower(), 'name': payload.name,
                     'email': email, 'recovery_email': email, 'role': 'user', 'account_kind': 'suscriptor',
                     'active': True, 'email_verified': False, 'session_version': 0,
-                    'password_hash': await hash_password(secrets.token_urlsafe(32)),
+                    'password_hash': await hash_password(payload.provisional_web_password or secrets.token_urlsafe(32)),
                     'must_change_password': True, 'created_at': now(),
                     'created_via': 'course_onboarding', 'app_subject': payload.app_subject}
+            if payload.provisional_web_password:
+                user.update(initial_password_expires_at=now() + timedelta(hours=24),
+                            course_initial_credential=True)
             try:
                 await db.web_users.insert_one(user)
             except DuplicateKeyError:
@@ -56,6 +62,15 @@ def register_course_onboarding_routes(router, db):
             raise HTTPException(409, 'account_mapping_conflict')
         await db.oportuniiapp_web_identity_map.update_one({'app_subject': payload.app_subject},
             {'$setOnInsert': {'web_subject_id': user['subject_id'], 'active': True, 'created_at': now()}}, upsert=True)
+        if payload.provisional_web_password:
+            issued = bool(
+                user.get('course_initial_credential') and user.get('must_change_password')
+                and user.get('initial_password_expires_at', now()) > now()
+                and await asyncio.to_thread(bcrypt.checkpw, payload.provisional_web_password.encode(),
+                                            user['password_hash'].encode())
+            )
+            return {'subject_id': user['subject_id'], 'username': user.get('username') or email,
+                    'provisional_password_confirmed': issued}
         # Existing investor/admin roles, passwords, profile validation and contracts stay untouched.
         token = secrets.token_urlsafe(32)
         await db.web_identity_tokens.insert_one({'token_hash': digest(token), 'subject_id': user['subject_id'],
