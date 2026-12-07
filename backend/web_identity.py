@@ -404,10 +404,22 @@ def register_identity_routes(router: APIRouter, db):
         candidate = payload.password.encode()
         try: valid = len(candidate) <= 72 and await asyncio.to_thread(bcrypt.checkpw, candidate, (user or {}).get("password_hash", _DUMMY_HASH.decode()).encode())
         except (ValueError, TypeError): valid = False
-        if not valid or not user or not user.get("active") or not user.get("email_verified"):
+        if not valid or not user or not user.get("active"):
             denied("invalid_credentials_or_unverified_email", 401)
         if user.get("must_change_password") and user.get("initial_password_expires_at", now()) <= now():
             denied("initial_password_expired", 401)
+        if not user.get("email_verified"):
+            if not (user.get("created_via") == "course_onboarding" and user.get("course_initial_credential")
+                    and user.get("must_change_password")):
+                denied("invalid_credentials_or_unverified_email", 401)
+            # The secret was delivered to this mailbox by the authenticated APP bridge.
+            confirmed = await db.web_users.update_one(
+                {"subject_id": user["subject_id"], "active": True, "password_hash": user["password_hash"]},
+                {"$set": {"email_verified": True}, "$unset": {"course_initial_credential": ""}},
+            )
+            if not confirmed.matched_count:
+                denied("invalid_credentials_or_unverified_email", 401)
+            user["email_verified"] = True
         if user.get("mfa_enabled"):
             from web_secondfactor import challenge
             return await challenge(db, user)
