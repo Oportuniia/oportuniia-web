@@ -40,17 +40,51 @@ def test_expired_initial_password_is_rejected(system):
     assert c.post('/api/account/login', json={'email': 'one@example.com', 'password': PASSWORD}).status_code == 401
 
 
+def test_course_provisional_password_forces_change_and_rejects_reuse(system, monkeypatch):
+    from web_course_onboarding import register_course_onboarding_routes
+
+    c, db, mail = system
+    routes(c, db)
+    bridge_key = 'synthetic-bridge-key-' * 3
+    monkeypatch.setenv('COURSE_WEB_BRIDGE_KEY', bridge_key)
+    router = APIRouter(prefix='/api')
+    register_course_onboarding_routes(router, db)
+    c.app.include_router(router)
+    provisional = 'Synthetic_Web_Password_123'
+    access = c.post('/api/course-onboarding/provision', json={
+        'app_subject': 'synthetic-app-id', 'code': 'SUS-803', 'name': 'Persona Sintética',
+        'email': 'course@example.com', 'provisional_web_password': provisional,
+    }, headers={'X-OPORTUNIIA-Course-Key': bridge_key})
+    assert access.status_code == 200 and access.json()['provisional_password_confirmed']
+    assert not mail
+    login_url = '/api/account/login'
+    sign_in = c.post(login_url, json={'email': 'SUS-803', 'password': provisional})
+    assert sign_in.status_code == 200 and sign_in.json()['user']['must_change_password']
+    assert c.get('/api/investor/access').status_code == 403
+    c.headers['X-CSRF-Token'] = c.cookies.get(identity.CSRF_COOKIE)
+    password = 'Synthetic-Personal-Web-456!'
+    assert c.post('/api/account/change-password', json={
+        'current_password': provisional, 'new_password': password,
+    }).status_code == 200
+    assert c.post(login_url, json={'email': 'SUS-803', 'password': provisional}).status_code == 401
+    sign_in = c.post(login_url, json={'email': 'SUS-803', 'password': password})
+    assert sign_in.status_code == 200 and not sign_in.json()['user']['must_change_password']
+
+
 def test_administrator_is_server_role_and_mfa_not_username(system):
     c, db, mail = system
     login(c, mail)
     routes(c, db)
     db.raw.web_users.update_one({}, {'$set': {'username': 'rafamaster', 'role': 'user'}})
     assert c.get('/api/staff/accounts', headers={'X-Role': 'superadmin'}).status_code == 403
+    assert c.get('/api/account/admin-users', headers={'X-Role': 'superadmin'}).status_code == 403
     db.raw.web_users.update_one({}, {'$set': {'role': 'superadmin'}})
     assert c.get('/api/staff/accounts').status_code == 403
+    assert c.get('/api/account/admin-users').status_code == 403
     db.raw.web_users.update_one({}, {'$set': {'mfa_enabled': True}})
     db.raw.web_sessions.update_many({}, {'$set': {'mfa_verified': True}})
     assert c.get('/api/staff/accounts').status_code == 200
+    assert c.get('/api/account/admin-users').json() == c.get('/api/staff/accounts').json()
     assert 'password_hash' not in c.get('/api/staff/accounts').text
 
 
