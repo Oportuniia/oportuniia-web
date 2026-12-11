@@ -1,5 +1,10 @@
 {
   "rewrites": [
+    {"source": "/api/collaborator/:path*", "has": [{"type": "host", "value": "(?:oportuniia-web-git-codex-web-admision-documental|oportuniia-[a-z0-9]{9})-oportuniia-app\\.vercel\\.app"}], "destination": "https://oportuniia-web-admisiones-qa.onrender.com/api/collaborator/:path*"},
+    {"source": "/api/account/:path*", "has": [{"type": "host", "value": "(?:oportuniia-web-git-codex-web-admision-documental|oportuniia-[a-z0-9]{9})-oportuniia-app\\.vercel\\.app"}], "destination": "https://oportuniia-web-admisiones-qa.onrender.com/api/account/:path*"},
+    {"source": "/api/investor/:path*", "has": [{"type": "host", "value": "(?:oportuniia-web-git-codex-web-admision-documental|oportuniia-[a-z0-9]{9})-oportuniia-app\\.vercel\\.app"}], "destination": "https://oportuniia-web-admisiones-qa.onrender.com/api/investor/:path*"},
+    {"source": "/api/staff/:path*", "has": [{"type": "host", "value": "(?:oportuniia-web-git-codex-web-admision-documental|oportuniia-[a-z0-9]{9})-oportuniia-app\\.vercel\\.app"}], "destination": "https://oportuniia-web-admisiones-qa.onrender.com/api/staff/:path*"},
+    {"source": "/api/payments/stripe/webhook", "has": [{"type": "host", "value": "(?:oportuniia-web-git-codex-web-admision-documental|oportuniia-[a-z0-9]{9})-oportuniia-app\\.vercel\\.app"}], "destination": "https://oportuniia-web-admisiones-qa.onrender.com/api/payments/stripe/webhook"},
     {
       "source": "/api/collaborator/:path*",
       "destination": "https://oportuniia-web-private-staging.onrender.com/api/collaborator/:path*"
