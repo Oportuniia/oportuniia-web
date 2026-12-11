@@ -109,6 +109,8 @@ def register_quarantine_routes(router, db):
     @router.post("/investor/personal-documents/upload-intent")
     async def create_intent(payload: UploadIntent, request: Request, subject: str = Depends(authenticated_subject)):
         if not configured(): fail("external_quarantine_not_configured", 503)
+        from web_collaborator_documents import require_document_intake
+        await require_document_intake(db, subject)
         if payload.category not in CATEGORIES or payload.mime not in MIMES: fail("unsupported_document", 415)
         from web_identity import rate_limit
         await rate_limit(db, request, "personal-upload", subject)

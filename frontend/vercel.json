@@ -74,7 +74,7 @@
     },
     {
       "source": "/solicitar-colaboracion",
-      "destination": "/index.html"
+      "destination": "/cuenta.html"
     },
     {
       "source": "/premium",

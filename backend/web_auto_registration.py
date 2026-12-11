@@ -9,6 +9,7 @@ import logging
 import os
 import subprocess
 import sys
+import tempfile
 import uuid
 from datetime import datetime,timedelta,timezone
 from pathlib import Path
@@ -25,6 +26,29 @@ def server_read(row,profile):
 
 def _server_read(row,profile):
     raw=read(row)  # decrypt and verify original SHA-256 before any parser
+    if (profile.get('subject_type') == 'PJ' and row.get('mime') == 'application/pdf'
+            and row.get('category') == 'company_representation'):
+        from bounded_reader import run_reader
+
+        with tempfile.TemporaryDirectory(prefix='web-company-document-') as folder:
+            original = Path(folder) / 'original.pdf'
+            original.write_bytes(raw)
+            del raw
+            payload = bytearray(json.dumps({
+                'path': str(original),
+                'sha256': row['sha256'],
+                'profile': {'full_name': profile['representative'], 'tax_id': profile['representative_id']},
+                'company': {'name': profile['company_name'], 'tax_id': profile['company_tax_id']},
+            }), 'utf-8')
+            output = run_reader([sys.executable, str(Path(__file__).with_name('web_company_pdf_reader.py'))],
+                                payload, env={**os.environ, 'OPENBLAS_NUM_THREADS': '1',
+                                'OMP_NUM_THREADS': '1', 'MKL_NUM_THREADS': '1', 'MALLOC_ARENA_MAX': '2'},
+                                timeout=300)
+        result = json.loads(output)
+        fields = {'legible', 'company_matches', 'fiscal', 'constitution', 'representation', 'ambiguous'}
+        if set(result) != fields or any(type(value) is not bool for value in result.values()):
+            raise ValueError('invalid_company_reader_output')
+        return {**result, 'reader_version': READER_VERSION}
     payload=json.dumps({'data':base64.b64encode(raw).decode(),'profile':profile}).encode()
     result=subprocess.run([sys.executable,str(Path(__file__).with_name('web_document_reader.py'))],input=payload,
         stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=120,check=True,
@@ -42,6 +66,9 @@ async def process_profile(db,draft,lease_token=None):
     if not revision or missing_profile_fields(profile):return 'WAITING_DETAILS'
     user=await db.web_users.find_one({'subject_id':subject,'active':True,'email_verified':True})
     if not user or user.get('role')=='superadmin':return 'SKIPPED'
+    collaboration = user.get('account_kind') == 'colaborador'
+    if collaboration and user.get('collaboration_request', {}).get('state') == 'PENDING':
+        return 'COLLABORATION_APPLICATION_PENDING'
     from web_access_restrictions import blocked
     if await blocked(db,user,profile):return "EXCEPTION"
     current=await db.web_access_reviews.find_one({'subject_id':subject}) or {}
@@ -64,7 +91,10 @@ async def process_profile(db,draft,lease_token=None):
             evidence={**result,'profile_revision':revision,'sha256':doc['sha256'],'at':datetime.now(timezone.utc)}
             await db.web_personal_documents.update_one({'_id':doc['_id'],'sha256':doc['sha256']},{'$set':{'server_reading':evidence,'server_read_state':'COMPLETE'}})
         results.append(evidence);ids.append(doc['document_id'])
-        if qualifies(results,profile.get('subject_type')=='PJ'):break
+        if not collaboration and profile.get('subject_type') != 'PJ' and qualifies(results, False):
+            break
+    if collaboration:
+        return 'MANUAL_COLLABORATOR_REVIEW_REQUIRED'
     if not qualifies(results,profile.get('subject_type')=='PJ'):
         from web_registration_feedback import correction_codes
         await db.web_profile_drafts.update_one({'subject_id':subject,'revision':revision},{'$set':{'automatic_state':'NEEDS_CORRECTION_OR_EXCEPTION','automatic_issues':correction_codes(results,profile.get('subject_type')=='PJ')}})

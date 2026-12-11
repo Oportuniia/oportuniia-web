@@ -353,6 +353,8 @@ def register_identity_routes(router: APIRouter, db):
         hashed = await hash_password(payload.password)
         user = {"subject_id": str(uuid.uuid4()), "email": email, "name": payload.name.strip(), "password_hash": hashed, "account_kind": payload.account_kind,
             "active": True, "email_verified": False, "session_version": 0, "created_at": now(), "acceptance": {"privacy": os.environ["WEB_PRIVACY_VERSION"], "terms": os.environ["WEB_TERMS_VERSION"], "accepted_at": now()}}
+        if payload.account_kind == "colaborador":
+            user["collaboration_request"] = {"state": "PENDING", "requested_at": now()}
         if payload.legal_bundle_id:
             user["acceptance"].update({"snapshot": legal, "channel": "web_signup", "privacy_read": True, "terms_accepted": True})
         try:

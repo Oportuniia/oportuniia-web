@@ -57,6 +57,8 @@ def register_workspace_routes(router, db):
     register_dossier_routes(router, db)
     @router.get("/investor/workspace")
     async def workspace(subject: str = Depends(authenticated_subject)):
+        account = await db.web_users.find_one({"subject_id": subject}, {"collaboration_request": 1}) or {}
+        request_state = account.get("collaboration_request", {}).get("state")
         draft = await db.web_profile_drafts.find_one({"subject_id": subject}, {"_id": 0}) or {}
         settings = await db.web_workspace_settings.find_one({"subject_id": subject}, {"_id": 0}) or {}
         documents = await db.web_personal_documents.find({"subject_id": subject, "deleted": {"$ne": True}}, {"_id": 0, "document_id": 1, "category": 1, "name": 1, "scan_state": 1, "review_state": 1, "size": 1, "sha256": 1, "dossier_state": 1, "document_kinds": 1, "identity_discrepancy": 1, "temporary_until": 1, "analysis_version": 1, "declared_identity": 1, "identity_read_status": 1, "quality": 1}).to_list(100)
@@ -67,7 +69,7 @@ def register_workspace_routes(router, db):
         kind = professional.get("kind") if future(professional.get("valid_until")) else None
         return {"professional_kind": kind, "profile": draft.get("profile", {}), "profile_state": draft.get("state", "DRAFT"), "documents": documents,
             "preferences": {"email_copies": settings.get("email_copies", True), "operation_alerts": settings.get("operation_alerts", True)},
-            "photo": settings.get("photo", ""), "notifications": notifications, "operations": operations, "uploads_enabled": upload_ready(),
+            "photo": settings.get("photo", ""), "notifications": notifications, "operations": operations, "uploads_enabled": upload_ready() and request_state != "PENDING", "collaboration_request_state": request_state,
             "required_documents": __import__("web_dossier").required_documents(draft.get("profile", {})), "upload_mode": "external-quarantine" if os.getenv("WEB_SCAN_MODE") == "guardduty-s3" else "legacy"}
 
     @router.post("/investor/preferences")
@@ -107,6 +109,8 @@ def register_workspace_routes(router, db):
     @router.post("/investor/personal-documents")
     async def upload(request: Request, category: str = Form(...), file: UploadFile = File(...), subject: str = Depends(authenticated_subject)):
         if os.getenv("WEB_SCAN_MODE") == "guardduty-s3": fail("direct_quarantine_upload_required", 409)
+        from web_collaborator_documents import require_document_intake
+        await require_document_intake(db, subject)
         if not storage_ready(): fail("private_document_storage_not_activated", 503)
         from web_identity import rate_limit
         await rate_limit(db, request, "personal-upload")

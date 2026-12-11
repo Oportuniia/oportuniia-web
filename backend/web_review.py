@@ -52,7 +52,29 @@ class AccountAction(BaseModel):
     reason: str = Field(min_length=20, max_length=2000)
 
 
+class CollaborationApproval(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field(min_length=20, max_length=2000)
+
+
 def register_review_routes(router, db, prefix="/staff/reviews"):
+    @router.post(prefix + "/{subject}/collaboration-approval")
+    async def approve_collaboration(subject: str, payload: CollaborationApproval, request: Request):
+        actor = await reviewer(request, db)
+        if actor["subject_id"] == subject:
+            fail("self_review_forbidden")
+        result = await db.web_users.update_one(
+            {"subject_id": subject, "active": True, "email_verified": True,
+             "account_kind": "colaborador", "collaboration_request.state": "PENDING"},
+            {"$set": {"collaboration_request.state": "APPROVED",
+                      "collaboration_request.approved_at": datetime.now(timezone.utc),
+                      "collaboration_request.reviewer_subject_id": actor["subject_id"],
+                      "collaboration_request.reason": payload.reason}},
+        )
+        if not result.matched_count:
+            fail("collaboration_application_unavailable", 409)
+        return {"approved": True}
+
     @router.get(prefix + "/history/restrictions")
     async def restriction_history(request: Request):
         await reviewer(request, db)
@@ -146,6 +168,13 @@ def register_review_routes(router, db, prefix="/staff/reviews"):
             return {'items': [{'subject_id': u['subject_id'], 'profile': {'full_name': u.get('name') or u.get('username') or 'Perfil'}} for u in users]}
         rows = await db.web_profile_drafts.find({"state": "PENDING_REVIEW"}, {"_id": 0, "subject_id": 1, "profile.full_name": 1, "updated_at": 1}).to_list(100)
         pending = await db.web_review_requests.find({"state": "PENDING"}, {"_id": 0, "subject_id": 1, "updated_at": 1}).to_list(100)
+        applications = await db.web_users.find(
+            {"active": True, "email_verified": True, "account_kind": "colaborador",
+             "collaboration_request.state": "PENDING"}, {"_id": 0, "subject_id": 1, "name": 1}
+        ).to_list(100)
+        existing = {row["subject_id"] for row in rows}
+        rows.extend({"subject_id": item["subject_id"], "profile": {"full_name": item.get("name")}}
+                    for item in applications if item["subject_id"] not in existing)
         known = {r["subject_id"] for r in rows}
         rows.extend(r for r in pending if r["subject_id"] not in known)
         return {"items": rows}
@@ -160,7 +189,8 @@ def register_review_routes(router, db, prefix="/staff/reviews"):
         target = await db.web_users.find_one({"subject_id": subject}) or {}
         if not target or target.get('purge_completed'): fail('account_not_found', 404)
         approval = await db.web_access_reviews.find_one({'subject_id': subject}) or {}
-        return {"account": {"name": target.get('name'), "email": target.get('email'), "username": target.get('username')},
+        return {"account": {"name": target.get('name'), "email": target.get('email'), "username": target.get('username'),
+            "collaboration_request_state": target.get("collaboration_request", {}).get("state")},
             "approval": {"approved": approval.get('dossier_status') == 'APPROVED' and not approval.get('revoked'), "state": approval.get('dossier_status', 'PENDING')},
             "account_state": {"removed": bool(target.get("dossier_removed")), "blocked": bool(target.get("access_blocked"))}, "revision": draft.get("revision"), "profile": draft["profile"], "documents": docs, "missing_fields": missing_profile_fields(draft["profile"])}
 
