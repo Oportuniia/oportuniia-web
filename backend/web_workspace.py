@@ -6,6 +6,7 @@ import asyncio
 import base64
 import hashlib
 import io
+from tempfile import TemporaryFile
 import os
 import uuid
 from datetime import datetime, timezone
@@ -70,7 +71,8 @@ def register_workspace_routes(router, db):
         return {"professional_kind": kind, "profile": draft.get("profile", {}), "profile_state": draft.get("state", "DRAFT"), "documents": documents,
             "preferences": {"email_copies": settings.get("email_copies", True), "operation_alerts": settings.get("operation_alerts", True)},
             "photo": settings.get("photo", ""), "notifications": notifications, "operations": operations, "uploads_enabled": upload_ready() and request_state != "PENDING", "collaboration_request_state": request_state,
-            "required_documents": __import__("web_dossier").required_documents(draft.get("profile", {})), "upload_mode": "external-quarantine" if os.getenv("WEB_SCAN_MODE") == "guardduty-s3" else "legacy"}
+            "required_documents": __import__("web_dossier").required_documents(draft.get("profile", {})), "upload_mode": "external-quarantine" if os.getenv("WEB_SCAN_MODE") == "guardduty-s3" else "legacy",
+            "company_pdf_max_bytes": web_personal_storage.COMPANY_PDF_MAX_BYTES if os.getenv("WEB_SCAN_MODE") == "guardduty-s3" else MAX_BYTES}
 
     @router.post("/investor/preferences")
     async def preferences(payload: Preferences, subject: str = Depends(authenticated_subject)):
@@ -150,6 +152,26 @@ async def stream_personal_document(db, subject, document_id, actor, preview=Fals
     from web_dossier import expired
     if expired(row): fail("document_not_found", 404)
     if not storage_ready(): fail("private_document_storage_not_activated", 503)
+    if row.get("large_company_pdf"):
+        if preview:
+            fail("document_preview_unavailable", 409)
+        from starlette.background import BackgroundTask
+        original = TemporaryFile()
+        try:
+            await asyncio.to_thread(web_personal_storage.read_original_into, row, original)
+        except Exception:
+            original.close()
+            fail("document_integrity_or_storage_error", 502)
+        try:
+            await db.web_security_audit.insert_one({"subject_id": subject, "actor_subject_id": actor,
+                "event": "PERSONAL_DOCUMENT_READ", "document_id": document_id, "at": datetime.now(timezone.utc)})
+        except BaseException:
+            original.close()
+            raise
+        return StreamingResponse(iter(lambda: original.read(web_personal_storage.CHUNK_BYTES), b""),
+            media_type="application/pdf", background=BackgroundTask(original.close),
+            headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+                     "Content-Disposition": 'attachment; filename="escritura.pdf"', "Content-Length": str(row["size"])})
     if preview:
         from web_document_preview import prepare, unseal
         try:

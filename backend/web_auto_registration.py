@@ -25,15 +25,15 @@ def server_read(row,profile):
         return _server_read(row,profile)
 
 def _server_read(row,profile):
-    raw=read(row)  # decrypt and verify original SHA-256 before any parser
     if (profile.get('subject_type') == 'PJ' and row.get('mime') == 'application/pdf'
-            and row.get('category') == 'company_representation'):
+            and (row.get('large_company_pdf') or row.get('category') == 'company_representation')):
         from bounded_reader import run_reader
 
         with tempfile.TemporaryDirectory(prefix='web-company-document-') as folder:
             original = Path(folder) / 'original.pdf'
-            original.write_bytes(raw)
-            del raw
+            from web_personal_storage import read_original_into
+            with original.open('w+b') as target:
+                read_original_into(row, target)
             payload = bytearray(json.dumps({
                 'path': str(original),
                 'sha256': row['sha256'],
@@ -49,6 +49,7 @@ def _server_read(row,profile):
         if set(result) != fields or any(type(value) is not bool for value in result.values()):
             raise ValueError('invalid_company_reader_output')
         return {**result, 'reader_version': READER_VERSION}
+    raw = read(row)
     payload=json.dumps({'data':base64.b64encode(raw).decode(),'profile':profile}).encode()
     result=subprocess.run([sys.executable,str(Path(__file__).with_name('web_document_reader.py'))],input=payload,
         stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=120,check=True,

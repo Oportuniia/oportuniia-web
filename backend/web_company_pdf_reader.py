@@ -22,7 +22,7 @@ def evaluate_blocks(path, expected, profile, company, *, reader=None, engine=Non
     score_sum = 0.0
     next_page = 1
     # The generator's final hash check MUST complete before evaluation.
-    with closing(iter_blocks(path, expected)) as blocks:
+    with closing(iter_blocks(path, expected, limit=7 * 1024 * 1024)) as blocks:
         for block in blocks:
             if block.first != next_page or not block.first <= block.last <= MAX_PAGES:
                 raise ValueError('company_page_coverage')

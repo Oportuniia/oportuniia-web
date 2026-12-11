@@ -8,6 +8,8 @@ import base64
 import hashlib
 import os
 import uuid
+from contextlib import closing
+from tempfile import TemporaryFile
 from datetime import datetime, timedelta, timezone
 
 from fastapi import Depends, Request
@@ -43,7 +45,7 @@ class UploadIntent(BaseModel):
     model_config = ConfigDict(extra="forbid")
     category: str
     mime: str
-    size: int = Field(gt=0, le=MAX_BYTES)
+    size: int = Field(gt=0, le=storage.COMPANY_PDF_MAX_BYTES)
     sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     filename: str = Field(default="", max_length=240)
 
@@ -85,6 +87,14 @@ def promote(row):
     if verdict != "CLEAN" or version != row["quarantine_version"]:
         raise ValueError("scan_not_clean")
     response = client().get_object(Bucket=row["quarantine_bucket"], Key=row["quarantine_key"], VersionId=version)
+    if row.get("large_company_pdf"):
+        with closing(response["Body"]) as source, TemporaryFile() as original:
+            storage.copy_verified(source, original, row)
+            if original.read(5) != b"%PDF-":
+                raise ValueError("document_type_mismatch")
+            original.seek(0)
+            storage.write_original(original, row)
+        return row
     stream = response["Body"]
     try:
         data = stream.read(MAX_BYTES + 1)
@@ -112,6 +122,9 @@ def register_quarantine_routes(router, db):
         from web_collaborator_documents import require_document_intake
         await require_document_intake(db, subject)
         if payload.category not in CATEGORIES or payload.mime not in MIMES: fail("unsupported_document", 415)
+        large_pdf = payload.size > MAX_BYTES
+        if large_pdf and (payload.mime != "application/pdf" or payload.category != "company_representation"):
+            fail("document_too_large", 413)
         from web_identity import rate_limit
         await rate_limit(db, request, "personal-upload", subject)
         from web_dossier import normalized
@@ -139,7 +152,7 @@ def register_quarantine_routes(router, db):
                "name": "Documento " + payload.category + "." + MIMES[payload.mime],
                "storage_key": "web-personal/approved/" + subject + "/" + ident,
                "quarantine_bucket": os.environ["WEB_QUARANTINE_BUCKET"], "quarantine_key": "incoming/" + ident,
-               "scan_state": "QUARANTINED", "review_state": "PENDING", "created_at": stamp,
+               "scan_state": "QUARANTINED", "review_state": "PENDING", "created_at": stamp, "large_company_pdf": large_pdf,
                "normalized_filename": filename, "dossier_state": "AWAITING_CONFIRMATION", "operational_evidence": False,
                "upload_expires_at": stamp + timedelta(minutes=5), "scan_provider": "AWS_GUARDDUTY"}
         upload = await asyncio.to_thread(signed_upload, row)
