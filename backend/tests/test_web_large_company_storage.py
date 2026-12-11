@@ -1,9 +1,11 @@
 import hashlib
 
 import pytest
+from fastapi import APIRouter
 
 import web_personal_storage as storage
 import web_quarantine as quarantine
+from test_web_identity import system
 
 
 def test_large_company_pdf_quarantine_roundtrip_and_integrity(tmp_path, monkeypatch):
@@ -69,3 +71,30 @@ def test_large_company_pdf_quarantine_roundtrip_and_integrity(tmp_path, monkeypa
     from cryptography.exceptions import InvalidTag
     with output.open("w+b") as target, pytest.raises(InvalidTag):
         storage.read_original_into(row, target)
+
+
+def test_large_scan_status_is_read_only(system, monkeypatch):
+    from test_web_identity import login
+
+    client, db, mail = system
+    login(client, mail)
+    subject = db.raw.web_users.find_one({"email": "one@example.com"})["subject_id"]
+    db.raw.web_personal_documents.insert_one({
+        "subject_id": subject, "document_id": "large-qa", "scan_provider": "AWS_GUARDDUTY",
+        "scan_state": "QUARANTINED", "large_company_pdf": True,
+    })
+    monkeypatch.setattr(quarantine, "configured", lambda: True)
+
+    async def unexpected(*args):
+        pytest.fail("A browser polling request must not run the large-file worker")
+
+    monkeypatch.setattr(quarantine, "reconcile_document", unexpected)
+    router = APIRouter(prefix="/api")
+    quarantine.register_quarantine_routes(router, db)
+    client.app.include_router(router)
+    path = "/api/investor/personal-documents/large-qa/scan-status"
+    for _ in range(3):
+        response = client.post(path)
+        assert response.status_code == 200
+        assert response.json()["scan_state"] == "QUARANTINED"
+    assert "scan_checked_at" not in db.raw.web_personal_documents.find_one({"document_id": "large-qa"})

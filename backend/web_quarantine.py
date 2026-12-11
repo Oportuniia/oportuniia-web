@@ -165,6 +165,11 @@ def register_quarantine_routes(router, db):
         if not configured(): fail("external_quarantine_not_configured", 503)
         row = await db.web_personal_documents.find_one({"document_id": document_id, "subject_id": subject, "deleted": {"$ne": True}})
         if not row or row.get("scan_provider") != "AWS_GUARDDUTY": fail("document_not_found", 404)
+        if row.get("large_company_pdf"):
+            # Large originals are promoted in order by the background worker.
+            # Polling the browser endpoint must not start concurrent transfers.
+            return {"document_id": document_id, "scan_state": row["scan_state"],
+                    "review_state": row.get("review_state", "PENDING")}
         return await reconcile_document(db, row)
 
 
