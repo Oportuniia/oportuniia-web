@@ -25,6 +25,10 @@
       "destination": "https://oportuniia-web-private-staging.onrender.com/api/payments/stripe/webhook"
     },
     {
+      "source": "/registro",
+      "destination": "/cuenta.html"
+    },
+    {
       "source": "/cuenta",
       "destination": "/cuenta.html"
     },
